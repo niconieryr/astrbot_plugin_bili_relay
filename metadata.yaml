@@ -1,0 +1,9 @@
+name: astrbot_plugin_bili_relay
+display_name: B 站视频解析
+desc: 群聊 B 站视频解析：链接、短链、分享卡片、BV/av 号自动发送信息卡与视频，支持分 P、防抖与多机器人仲裁。
+version: "1.0.1"
+repo: https://github.com/niconieryr/astrbot_plugin_bili_relay
+astrbot_version: ">=4.30.5,<5"
+author: niconieryr
+support_platforms:
+  - aiocqhttp

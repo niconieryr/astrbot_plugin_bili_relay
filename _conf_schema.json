@@ -1,0 +1,140 @@
+{
+  "group_whitelist": {
+    "type": "string",
+    "description": "仅在这些 QQ 群启用，多个群号用英文逗号分隔；留空表示所有群。",
+    "default": ""
+  },
+  "group_blacklist": {
+    "type": "string",
+    "description": "禁用的 QQ 群号，多个用英文逗号分隔，优先于白名单。",
+    "default": ""
+  },
+  "require_at": {
+    "type": "bool",
+    "description": "开启后群内必须 @ 当前机器人才解析。默认沿用原插件行为，无需 @。",
+    "default": false
+  },
+  "enable_reply_parse": {
+    "type": "bool",
+    "description": "支持解析被引用的消息里包含的 B 站视频链接。",
+    "default": true
+  },
+  "arbiter": {
+    "type": "bool",
+    "description": "沿用 QQ 表情仲裁协议，避免同群多个解析器一起回复。",
+    "default": true
+  },
+  "debounce_seconds": {
+    "type": "int",
+    "description": "同群同视频重复解析的冷却秒数；不同分 P 独立计算。",
+    "default": 300
+  },
+  "max_size_mb": {
+    "type": "int",
+    "description": "音视频下载总量及最终文件大小上限（MB）。",
+    "default": 150
+  },
+  "max_duration_minutes": {
+    "type": "int",
+    "description": "视频时长上限（分钟），超限仍可展示信息卡但不下载视频。",
+    "default": 20
+  },
+  "video_quality": {
+    "type": "string",
+    "description": "最高画质。实际可用画质取决于 B 站登录状态。",
+    "options": ["360P", "480P", "720P", "1080P"],
+    "default": "480P"
+  },
+  "video_codecs": {
+    "type": "string",
+    "description": "编码优先顺序，逗号分隔；非 AVC 视频会转成 QQ 兼容的 H.264/AAC。",
+    "default": "AVC,AV1,HEV"
+  },
+  "send_card": {
+    "type": "bool",
+    "description": "将视频信息卡和视频合并为一条转发消息。关闭后只发送视频。",
+    "default": true
+  },
+  "card_mode": {
+    "type": "string",
+    "description": "信息卡形式。image 用 Playwright 截图，失败自动回退为 text。",
+    "options": ["image", "text"],
+    "default": "image"
+  },
+  "show_failure_tip": {
+    "type": "bool",
+    "description": "解析或下载失败时显示原因。",
+    "default": true
+  },
+  "common_timeout": {
+    "type": "int",
+    "description": "普通网络请求超时（秒）。",
+    "default": 15
+  },
+  "download_timeout": {
+    "type": "int",
+    "description": "单个媒体请求及 FFmpeg 合并超时（秒）。",
+    "default": 280
+  },
+  "download_retries": {
+    "type": "int",
+    "description": "下载失败重试次数，会在主/备 CDN 地址间轮换。",
+    "default": 2
+  },
+  "max_concurrency": {
+    "type": "int",
+    "description": "同时解析下载的视频数。",
+    "default": 2
+  },
+  "ffmpeg_path": {
+    "type": "string",
+    "description": "FFmpeg 可执行文件；AstrBot 官方镜像自带 /usr/bin/ffmpeg。",
+    "default": "ffmpeg"
+  },
+  "cookie_file": {
+    "type": "string",
+    "description": "可选：容器内 B 站 Cookie JSON 文件路径（相对路径基于插件数据目录）；留空为游客模式。Cookie 只发送给 api.bilibili.com。",
+    "default": ""
+  },
+  "delivery_mode": {
+    "type": "string",
+    "description": "视频投递方式：http=插件自带媒体服务（推荐）；astrbot_file=AstrBot 内置文件服务；base64=直接内联（仅小文件调试用）。",
+    "options": ["http", "astrbot_file", "base64"],
+    "default": "http"
+  },
+  "media_origin": {
+    "type": "string",
+    "description": "http 模式下 NapCat 可访问的媒体服务地址，需指向 AstrBot 容器。",
+    "default": "http://astrbot:6197"
+  },
+  "media_bind": {
+    "type": "string",
+    "description": "http 模式下媒体服务在容器内的监听地址。",
+    "default": "0.0.0.0"
+  },
+  "media_port": {
+    "type": "int",
+    "description": "http 模式下媒体服务在容器内的监听端口（同一 Docker 网络内可达，无需发布到宿主机）。",
+    "default": 6197
+  },
+  "astrbot_file_base": {
+    "type": "string",
+    "description": "astrbot_file 模式下 NapCat 可访问的 AstrBot WebUI 地址。",
+    "default": "http://astrbot:6185"
+  },
+  "cache_minutes": {
+    "type": "int",
+    "description": "视频缓存有效期（分钟）。",
+    "default": 60
+  },
+  "max_cached_videos": {
+    "type": "int",
+    "description": "最多保留的视频数；刚发送两分钟内的文件暂缓清理。",
+    "default": 6
+  },
+  "trust_env": {
+    "type": "bool",
+    "description": "是否让 httpx 读取容器代理环境变量。B 站国内直连，默认关闭以免代理口故障影响解析。",
+    "default": false
+  }
+}
