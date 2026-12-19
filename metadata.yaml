@@ -1,7 +1,7 @@
 name: astrbot_plugin_bili_relay
 display_name: B 站点播与解析
 desc: 群聊搜视频、点歌、点播与 Gemini 原生音视频理解，支持独立取字幕、链接解析、分 P 和多机器人仲裁。
-version: "1.1.1"
+version: "1.2.0"
 repo: https://github.com/niconieryr/astrbot_plugin_bili_relay
 astrbot_version: ">=4.30.5,<5"
 author: niconieryr

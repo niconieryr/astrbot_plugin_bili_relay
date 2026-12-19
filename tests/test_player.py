@@ -151,6 +151,28 @@ class PlayerTests(unittest.IsolatedAsyncioTestCase):
         await self.p.on_group_message(e)
         return e
 
+    async def test_native_media_command_and_tool(self):
+        native = SimpleNamespace(
+            media_api=1, queue=AsyncMock(return_value=True),
+            turn=Mock(return_value=True), watch=AsyncMock(return_value="[nm:example]"),
+        )
+        self.ctx.get_registered_star.return_value = SimpleNamespace(star_cls=native)
+        event = await self.command("分析视频 " + BV)
+        event.stop_event.assert_not_called()
+        event.send.assert_not_called()
+        self.assertTrue(event.is_at_or_wake_command)
+        self.p.store.acquire.assert_not_called()
+        load = native.queue.await_args.args[1]
+        self.assertEqual(await load(), "[nm:example]")
+        self.assertIn("[nm:example]", await self.p.bili_understand(event, kind="audio"))
+        self.assertTrue(self.p.store.acquire.await_args.kwargs["audio"])
+        quoted = self.event("分析视频", quote="[视频]")
+        await self.p.on_group_message(quoted)
+        quoted.stop_event.assert_not_called()
+        native.queue.assert_awaited_once()
+        self.gen.assert_not_called()
+        self.p.client.subtitles.assert_not_called()
+
     async def test_search_scoped_and_one_selection(self):
         first = await self.command("搜视频 海风")
         self.assertIn("样例 2", first.send.await_args.args[0].chain[0].text)

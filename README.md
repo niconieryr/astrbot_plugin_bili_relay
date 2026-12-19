@@ -25,9 +25,11 @@ HTTP 模式下，网关通过带随机令牌的临时地址拉取语音，需支
 
 ### 音视频理解
 
+1.2.0 新增可选的 [Native Media](https://github.com/niconieryr/astrbot_plugin_native_media) 联动。启用后，分析指令和 bili_understand 会把音视频交给当前 Gemini 主会话，保留人设和会话上下文。媒体在 Native Media 插件数据目录按会话归档，可按时间段追问。该模式使用当前会话的供应商，受两个插件的体积限制及 Native Media 的群权限约束。读取失败不使用其他供应商。直接点播、普通链接解析和提取字幕仍按原规则处理。
+
 提供给模型的工具有 `bili_search`、`bili_info`、`bili_play`、`bili_understand` 和 `bili_subtitle`。播放和分析只接受当前请求中的 B 站视频、该用户最近的点播或候选序号。用户没有要求取字幕时不调用字幕接口。Gemini 失败时直接提示原因，不自动用字幕生成总结。
 
-在 `gemini_provider` 下拉框中可指定原生 Google GenAI 供应商。留空时优先用当前会话的原生 Gemini，再检查默认识图模型。使用提供商已有的异步 Google SDK 客户端，依赖该适配器的 `client.models.generate_content` 接口。理解请求会把完整媒体及相关问题发给所选供应商，可能产生费用。普通链接解析、指令搜索、点歌、取字幕均不自动发起理解请求。
+未安装或已卸载 Native Media 时，独立模式可在 `gemini_provider` 下拉框中指定原生 Google GenAI 供应商。留空时优先用当前会话的原生 Gemini，再检查默认识图模型。使用提供商已有的异步 Google SDK 客户端，依赖该适配器的 `client.models.generate_content` 接口。理解请求会把媒体及相关问题发给所选供应商，可能产生费用。普通链接解析、指令搜索、点歌、取字幕均不自动发起理解请求。
 
 默认单次理解上限 10 分钟、16 MiB。超过体积限制时用 FFmpeg 降低码率并保留整段，视频会降帧，细节可能丢失。仍超限时请选较短的分 P。单次只处理一个理解任务。默认语音上限 15 分钟。另受原有下载总量和时长上限约束。
 

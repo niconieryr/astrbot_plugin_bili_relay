@@ -8,7 +8,7 @@
     "type": "string",
     "_special": "select_provider",
     "description": "音视频理解使用的原生 Google Gemini 供应商",
-    "hint": "留空时依次检查当前会话和默认识图模型，只使用原生 Google GenAI 接口。媒体将发送到该供应商。",
+    "hint": "安装并启用 Native Media 后由当前会话主模型观看。本项仅用于独立模式，留空时依次检查当前会话和默认识图模型。",
     "default": ""
   },
   "analysis_minutes": {

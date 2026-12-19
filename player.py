@@ -174,6 +174,13 @@ class Player:
         if self.analyses.locked():
             raise BiliError("busy", "正在理解另一段媒体，请稍后再试。")
         async with self.analyses:
+            native = plugin.native_media()
+            if native:
+                if not native.turn(event):
+                    raise BiliError("native", "当前会话无法直接观看媒体，请确认主模型是原生 Gemini。")
+                item = await plugin.store.acquire(info, audio=audio)
+                limit = max(1, min(48, int(plugin.cfg("analysis_mb", 16)))) * 1024**2
+                return await native.watch(event, Path(item["path"]), limit=limit)
             provider = await understanding.select_provider(
                 plugin.context, event, str(plugin.cfg("gemini_provider", "")).strip()
             )
