@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -301,6 +302,60 @@ class BilibiliClient:
                 "视频可能已失效或暂时受限。",
             )
         return result.get("data") or result.get("result")
+
+    async def search(self, query: str, page: int = 1) -> list[dict[str, Any]]:
+        """只取搜索结果，用户选定后再取流。"""
+        query = " ".join(query.split())
+        if not 1 <= len(query) <= 100 or not 1 <= page <= 50:
+            raise BiliError("query", "搜索词需在 1 到 100 字之间，最多翻到第 50 页。")
+        data = await self.api("/x/web-interface/wbi/search/type", {
+            "search_type": "video", "keyword": query, "page": page, "page_size": 5,
+        }) or {}
+        rows = []
+        seen = set()
+        for raw in data.get("result") or []:
+            bvid = str(raw.get("bvid", ""))
+            if not re.fullmatch(r"BV[0-9a-zA-Z]{10}", bvid) or bvid in seen:
+                continue
+            seen.add(bvid)
+            title = re.sub(r"<[^>]*>", "", str(raw.get("title") or ""))
+            rows.append({
+                "id": bvid, "page": 1,
+                "title": " ".join(html.unescape(title).split())[:90] or bvid,
+                "author": " ".join(str(raw.get("author") or "").split())[:32],
+                "duration": str(raw.get("duration") or "")[:12],
+            })
+            if len(rows) == 5:
+                break
+        if not rows:
+            raise BiliError("empty", "没有更多匹配的视频，请换个关键词。")
+        return rows
+
+    async def subtitles(self, info: dict[str, Any]) -> str:
+        """按需取一条已有字幕轨，优先中文。此方法不参与视频理解。"""
+        data = await self.api("/x/player/wbi/v2", {
+            "bvid": info["bvid"], "cid": info["cid"],
+        }) or {}
+        tracks = (data.get("subtitle") or {}).get("subtitles") or []
+        available = [x for x in tracks if x.get("subtitle_url")]
+        if not available:
+            raise BiliError("no_subtitle", "该分 P 暂无可读取的字幕，部分字幕需登录。")
+        track = min(available, key=lambda x: (
+            "zh" not in str(x.get("lan")), str(x.get("lan")).startswith("ai-")
+        ))
+        url = str(track["subtitle_url"])
+        if url.startswith("//"):
+            url = "https:" + url
+        body, _, _ = await self.fetch(url, media=True)
+        lines = []
+        for row in json.loads(body).get("body") or []:
+            fragment = " ".join(str(row.get("content") or "").split())
+            if fragment:
+                second = max(0, int(float(row.get("from", 0))))
+                lines.append(f"[{second // 60:02d}:{second % 60:02d}] {fragment}")
+        if not lines:
+            raise BiliError("no_subtitle", "这条字幕轨没有文字。")
+        return "\n".join(lines)
 
     async def info(self, candidate: dict[str, Any]) -> dict[str, Any]:
         video_id = candidate["id"]

@@ -1,0 +1,368 @@
+"""离线验证指令、模型工具、媒体交付。仅使用合成的媒体与模拟事件。"""
+
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from importlib import import_module
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.web import Application
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT.parent))
+api = import_module(f"{ROOT.name}.parser")
+player = import_module(f"{ROOT.name}.player")
+media = import_module(f"{ROOT.name}.media")
+ai = import_module(f"{ROOT.name}.understanding")
+BV = "BV1xx411c7mD"
+BV2 = "BV1xx411c7mE"
+URL = f"https://www.bilibili.com/video/{BV}"
+ROWS = [
+    dict(id=bv, title=f"样例 {i}", author="虚拟乐队", duration="1:00", page=1)
+    for i, bv in enumerate([BV, BV2], 1)
+]
+
+
+class SearchTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.client = api.BilibiliClient({})
+        self.addAsyncCleanup(self.client.aclose)
+
+    async def test_plain_search_titles(self):
+        self.client.api = AsyncMock(
+            return_value={
+                "result": [
+                    {"bvid": BV, "title": "<em>浪</em>&amp;海", "author": "测试"},
+                    {"bvid": BV, "title": "重复"},
+                    {"bvid": "invalid"},
+                ]
+            }
+        )
+        result = await self.client.search("  海  浪  ", 2)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["title"], "浪&海")
+        self.assertEqual(self.client.api.await_args.args[1]["page"], 2)
+        self.assertEqual(self.client.api.await_args.args[1]["keyword"], "海 浪")
+
+    async def test_reject_empty_or_long(self):
+        self.client.api = AsyncMock(return_value={})
+        for q in ["", "a" * 101]:
+            with self.assertRaises(api.BiliError):
+                await self.client.search(q)
+        self.client.api.assert_not_called()
+        with self.assertRaises(api.BiliError):
+            await self.client.search("未命中")
+
+    async def test_chinese_subtitle_track_only(self):
+        self.client.api = AsyncMock(
+            return_value={
+                "subtitle": {
+                    "subtitles": [
+                        {"lan": "en", "subtitle_url": "//i.hdslb.com/en"},
+                        {"lan": "zh-CN", "subtitle_url": "//i.hdslb.com/zh"},
+                    ]
+                }
+            }
+        )
+        self.client.fetch = AsyncMock(
+            return_value=(b'{"body":[{"from":65.7,"content":"wave"}]}', "", "")
+        )
+        self.assertEqual(await self.client.subtitles({"bvid": BV, "cid": 2}), "[01:05] wave")
+        self.client.fetch.assert_awaited_once_with("https://i.hdslb.com/zh", media=True)
+
+    async def test_subtitle_url_validation(self):
+        self.client.api = AsyncMock(
+            return_value={
+                "subtitle": {
+                    "subtitles": [{"lan": "zh-CN", "subtitle_url": "https://invalid.example/test"}]
+                }
+            }
+        )
+        with self.assertRaises(api.BiliError):
+            await self.client.subtitles({"bvid": BV, "cid": 2})
+
+
+class PlayerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        with patch.dict(os.environ, ASTRBOT_ROOT=tmp.name):
+            self.mod = import_module(f"{ROOT.name}.main")
+        self.ctx = Mock()
+        self.gen = AsyncMock(return_value=SimpleNamespace(text="先蓝后黄。"))
+        self.provider = Mock()
+        self.provider.meta.return_value.type = "googlegenai_chat_completion"
+        self.provider.get_model.return_value = "test-gemini"
+        self.provider.client.models.generate_content = self.gen
+        self.ctx.get_using_provider_async = AsyncMock(return_value=self.provider)
+        self.ctx.get_provider_by_id.return_value = self.provider
+        with patch.object(self.mod.StarTools, "get_data_dir", return_value=self.root):
+            self.p = self.mod.BilibiliPlugin(
+                self.ctx, dict(arbiter=False, send_card=False, media_origin="http://local.invalid")
+            )
+        self.addAsyncCleanup(self.p.terminate)
+        self.p.client.search = AsyncMock(return_value=ROWS)
+        self.p.client.subtitles = AsyncMock(return_value="[00:00] 海浪")
+        self.p.client.info = AsyncMock(
+            side_effect=lambda ref: dict(
+                bvid=ref["id"],
+                cid=5,
+                title="样例",
+                page=ref["page"],
+                pages=3,
+                author="测试",
+                duration=60,
+                url=URL,
+                description="海边",
+            )
+        )
+        (self.root / "sample").write_bytes(b"media sample")
+        self.p.store.acquire = AsyncMock(
+            return_value={"token": "mock", "size": 12, "path": str(self.root / "sample")}
+        )
+
+    def event(self, text, sender="viewer", group="100", quote=None):
+        msg = [self.mod.Plain(text)]
+        if quote:
+            msg.insert(0, self.mod.Reply(id="test", message_str=quote))
+        event = Mock(
+            message_obj=SimpleNamespace(message=msg, raw_message={}), unified_msg_origin="test"
+        )
+        event.get_message_str.return_value = text
+        event.get_platform_name.return_value = "aiocqhttp"
+        event.get_group_id.return_value = group
+        event.get_sender_id.return_value = sender
+        event.get_self_id.return_value = "bot"
+        event.bot.api.call_action = AsyncMock()
+        event.send = AsyncMock()
+        extras = {}
+        event.set_extra.side_effect = extras.__setitem__
+        event.get_extra.side_effect = extras.get
+        return event
+
+    async def command(self, *args, **kwargs):
+        e = self.event(*args, **kwargs)
+        await self.p.on_group_message(e)
+        return e
+
+    async def test_search_scoped_and_one_selection(self):
+        first = await self.command("搜视频 海风")
+        self.assertIn("样例 2", first.send.await_args.args[0].chain[0].text)
+        self.p.store.acquire.assert_not_called()
+        for extra in [dict(sender="another"), dict(group="elsewhere")]:
+            (await self.command("2", **extra)).stop_event.assert_not_called()
+        result = await self.command("2")
+        self.assertEqual(self.p.client.info.await_args.args[0]["id"], BV2)
+        self.assertIsInstance(result.send.await_args.args[0].chain[0], self.mod.Video)
+        (await self.command("1")).stop_event.assert_not_called()
+
+    async def test_paginate_cancel_and_expire(self):
+        await self.command("搜歌 合奏")
+        await self.command("换一批")
+        self.p.client.search.assert_awaited_with("合奏", 2)
+        await self.command("取消")
+        (await self.command("2")).stop_event.assert_not_called()
+        e = await self.command("搜歌 合奏")
+        self.p.player.state(e).expires = 0
+        (await self.command("1")).stop_event.assert_not_called()
+
+    async def test_voice_http(self):
+        result = await self.command("听歌 海风")
+        args = result.bot.api.call_action.await_args
+        self.assertEqual(args.args[0], "send_group_msg")
+        self.assertEqual(args.kwargs["self_id"], "bot")
+        self.assertEqual(args.kwargs["group_id"], 100)
+        self.assertEqual(
+            args.kwargs["message"],
+            [
+                {
+                    "type": "record",
+                    "data": {"file": "http://local.invalid/bilibili-media/mock/audio.mp3"},
+                }
+            ],
+        )
+        self.assertTrue(self.p.store.acquire.await_args.kwargs["audio"])
+        result.send.assert_not_called()
+        result = await self.command("发视频")
+        self.assertEqual(self.p.client.info.await_args.args[0]["id"], BV)
+        result.send.assert_awaited_once()
+
+    async def test_quote_audio_takes_priority_over_plain_link(self):
+        e = await self.command("只听声音", quote=URL + "?p=2")
+        self.assertEqual(self.p.client.info.await_args.args[0]["page"], 2)
+        e.bot.api.call_action.assert_awaited_once()
+        e.send.assert_not_called()
+
+    async def test_analysis_uses_full_mp4_not_subtitles(self):
+        e = await self.command("安安，这个视频讲了什么？", quote=BV)
+        self.assertIn("先蓝后黄", e.send.await_args.args[0].chain[0].text)
+        kwargs = self.gen.await_args.kwargs
+        blob = kwargs["contents"][0].inline_data
+        self.assertEqual((blob.mime_type, blob.data), ("video/mp4", b"media sample"))
+        self.assertEqual(kwargs["model"], "test-gemini")
+        self.p.client.subtitles.assert_not_called()
+
+    async def test_gemini_failure_never_uses_subtitle(self):
+        self.gen.side_effect = RuntimeError("sensitive error")
+        e = await self.command(f"总结视频 {URL}")
+        msg = e.send.await_args.args[0].chain[0].text
+        self.assertIn("Gemini", msg)
+        self.assertNotIn("sensitive", msg)
+        self.p.client.subtitles.assert_not_called()
+        self.assertIn("明确", await self.p.bili_subtitle(e))
+
+    async def test_followup_on_relay_without_subtitle(self):
+        await self.command(URL + "?p=2")
+        e = await self.command("刚才那个视频讲了什么？不用提取字幕")
+        self.assertIn("先蓝后黄", e.send.await_args.args[0].chain[0].text)
+        self.assertEqual(self.p.client.info.await_args.args[0]["page"], 2)
+        self.p.client.subtitles.assert_not_called()
+        (await self.command("这个视频讲了什么", sender="other")).stop_event.assert_not_called()
+
+    async def test_question_in_link_is_not_shared_with_provider(self):
+        await self.command(f"分析视频 {URL}?p=2&token=demo 画面里是什么？")
+        question = self.gen.await_args.kwargs["contents"][1]
+        self.assertIn("画面", question)
+        self.assertNotIn("token", question)
+
+    async def test_plain_quote_does_not_trigger_quoted_command(self):
+        e = await self.command("真好听", quote="听歌 海风")
+        e.stop_event.assert_not_called()
+        self.p.client.search.assert_not_called()
+
+    async def test_caption_provider_if_default_is_text_only(self):
+        self.ctx.get_using_provider_async.return_value = None
+        self.ctx.get_config.return_value = {
+            "provider_settings": {"default_image_caption_provider_id": "fixture"}
+        }
+        await self.command("总结视频 " + BV)
+        self.gen.assert_awaited_once()
+        self.ctx.get_provider_by_id.assert_called_once_with("fixture")
+
+    async def test_fetch_subtitle_is_separate(self):
+        e = await self.command("提取字幕", quote=URL)
+        self.assertIn("海浪", e.send.await_args.args[0].chain[0].text)
+        self.p.store.acquire.assert_not_called()
+        self.gen.assert_not_called()
+
+    async def test_voice_analysis_explicit_provider(self):
+        self.p.config["gemini_provider"] = "fixture"
+        await self.command(f"分析音频 {BV}")
+        self.ctx.get_provider_by_id.assert_called_once_with("fixture")
+        self.assertEqual(
+            self.gen.await_args.kwargs["contents"][0].inline_data.mime_type, "audio/mpeg"
+        )
+        self.assertTrue(self.p.store.acquire.await_args.kwargs["audio"])
+
+    async def test_long_video_no_download(self):
+        self.p.client.info.side_effect = None
+        self.p.client.info.return_value = dict(duration=601, page=1, bvid=BV)
+        e = await self.command(f"理解视频 {BV}")
+        self.assertIn("10 分钟", e.send.await_args.args[0].chain[0].text)
+        self.p.store.acquire.assert_not_called()
+
+    async def test_tool_result_bound_to_user(self):
+        e = self.event("安安，找一首海风")
+        self.assertIn("样例 2", await self.p.bili_search(e, "海风", "audio"))
+        self.assertIn("序号", await self.p.bili_play(e, "999", "audio"))
+        self.assertIn(
+            "序号", await self.p.bili_play(self.event("点播", sender="other"), "2", "audio")
+        )
+        self.assertIn("已发送", await self.p.bili_play(e, "2", "audio"))
+        self.assertIn("重复", await self.p.bili_play(e, "1", "video"))
+        e.bot.api.call_action.assert_awaited_once()
+        self.assertIn("先蓝后黄", await self.p.bili_understand(e))
+        self.assertEqual(self.p.client.info.await_args.args[0]["id"], BV2)
+
+    async def test_provider_mismatch_does_not_change_explicit_selection(self):
+        self.p.config["gemini_provider"] = "fixture"
+        self.provider.meta.return_value.type = "openai_chat_completion"
+        e = await self.command("总结视频 " + BV)
+        self.assertIn("供应商", e.send.await_args.args[0].chain[0].text)
+        self.gen.assert_not_called()
+        self.p.store.acquire.assert_not_called()
+
+    async def test_permissions_also_apply_to_tools(self):
+        self.p.config["group_blacklist"] = "100"
+        e = await self.command("听歌 海风")
+        e.stop_event.assert_not_called()
+        self.assertIn("未启用", await self.p.bili_search(e, "海风"))
+        self.p.client.search.assert_not_called()
+
+    async def test_disabled_preserves_relay(self):
+        self.p.config["player_enabled"] = False
+        (await self.command("听歌 海风")).stop_event.assert_not_called()
+        e = await self.command(URL)
+        e.send.assert_awaited_once()
+        self.gen.assert_not_called()
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "需要 FFmpeg")
+class RealMediaTests(unittest.IsolatedAsyncioTestCase):
+    async def test_audio_range_and_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wave = root / "sound.m4a"
+            await media.run_ffmpeg(
+                "ffmpeg", ["-f", "lavfi", "-i", "sine=duration=1", "-c:a", "aac", str(wave)], 12
+            )
+            client = Mock()
+            client.streams = AsyncMock(
+                return_value={"kind": "dash", "audio": ["audio"], "video": ["video"]}
+            )
+            client.download = AsyncMock(
+                side_effect=lambda urls, path, *_: shutil.copyfile(wave, path)
+            )
+            store = media.MediaStore(root, {}, client)
+            info = dict(bvid=BV, page=1, duration=1)
+            item = await store.acquire(info, audio=True)
+            self.assertIs(item, await store.acquire(info, audio=True))
+            self.assertEqual(client.download.await_args.args[0], ["audio"])
+            app = Application()
+            app.router.add_get("/{token}/{name}", store.serve)
+            async with TestClient(TestServer(app)) as http:
+                r = await http.get(f"/{item['token']}/audio.mp3", headers={"Range": "bytes=0-2"})
+                self.assertEqual(
+                    (r.status, r.content_type, await r.read()), (206, "audio/mpeg", b"ID3")
+                )
+                r = await http.get(f"/{item['token']}/video.mp4")
+                self.assertEqual(r.status, 404)
+
+    async def test_compress_video_keeps_sound_and_picture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.mp4"
+            await media.run_ffmpeg(
+                "ffmpeg",
+                [
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=duration=3:size=480x270:rate=25",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=duration=3",
+                    "-c:v",
+                    "libx264",
+                    "-c:a",
+                    "aac",
+                    str(path),
+                ],
+                20,
+            )
+            self.assertGreater(path.stat().st_size, 100000)
+            out = await ai.prepare(path, 3, False, 100000, "ffmpeg")
+            self.assertLessEqual(len(out), 100000)
+            compressed = Path(tmp) / "compressed.mp4"
+            compressed.write_bytes(out)
+            await media.run_ffmpeg(
+                "ffmpeg",
+                ["-i", str(compressed), "-map", "0:v", "-map", "0:a", "-f", "null", "-"],
+                10,
+            )

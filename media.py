@@ -8,7 +8,6 @@ NapCat 通过同一 Docker 网络访问 http://astrbot:6197/... 拉取视频。
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 import shutil
 import time
@@ -18,7 +17,7 @@ from typing import Any
 
 from aiohttp import web
 
-from .parser import BiliError, BilibiliClient, Budget
+from .parser import BilibiliClient, BiliError, Budget
 
 TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
 
@@ -46,9 +45,12 @@ async def run_ffmpeg(
         _, _ = await asyncio.wait_for(
             asyncio.gather(process.wait(), process.stderr.read()), timeout=timeout
         )
-    except asyncio.TimeoutError as exc:
-        process.kill()
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        if process.returncode is None:
+            process.kill()
         await process.wait()
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         raise BiliError("ffmpeg", "视频合并失败或超时。") from exc
     if process.returncode != 0:
         raise BiliError("ffmpeg", "视频合并失败或超时。")
@@ -70,8 +72,10 @@ class MediaStore:
         self.active = 0
         self._runner: web.AppRunner | None = None
 
-    async def acquire(self, info: dict[str, Any]) -> dict[str, Any]:
+    async def acquire(self, info: dict[str, Any], *, audio: bool = False) -> dict[str, Any]:
         key = f"{info['bvid']}:{info['page']}"
+        if audio:
+            key += ":audio"
         old = self.jobs.get(key)
         if old and old["expires"] > time.time() * 1000 and Path(old["path"]).exists():
             return old
@@ -90,11 +94,15 @@ class MediaStore:
             directory.mkdir(parents=True, exist_ok=True)
             streams = await self.client.streams(info)
             budget = Budget(int(self.config.get("max_size_mb", 150)) * 1024 * 1024)
-            output = directory / "video.mp4"
+            output = directory / ("audio.mp3" if audio else "video.mp4")
             args: list[str] = []
             timeout = float(self.config.get("download_timeout", 280))
 
-            if streams["kind"] == "dash":
+            if audio and streams["kind"] == "dash":
+                audio_path = directory / "audio.input"
+                await self.client.download(streams["audio"], str(audio_path), budget, timeout)
+                args += ["-i", str(audio_path), "-map", "0:a:0"]
+            elif streams["kind"] == "dash":
                 video_path = directory / "video.input"
                 audio_path = directory / "audio.input"
                 # 串行下载，保证共享字节预算与取消行为确定。
@@ -120,16 +128,22 @@ class MediaStore:
                         encoding="utf-8",
                     )
                     args += ["-f", "concat", "-safe", "1", "-i", str(manifest)]
-                args += ["-map", "0:v:0", "-map", "0:a:0"]
+                if not audio:
+                    args += ["-map", "0:v:0"]
+                args += ["-map", "0:a:0"]
 
-            if streams["codec"] == "AVC":
+            if audio:
+                args += ["-vn", "-c:a", "libmp3lame", "-b:a", "128k"]
+            elif streams["codec"] == "AVC":
                 args += ["-c", "copy"]
             else:
                 args += [
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "25",
                     "-c:a", "aac",
                 ]
-            args += ["-movflags", "+faststart", str(output)]
+            if not audio:
+                args += ["-movflags", "+faststart"]
+            args.append(str(output))
             await run_ffmpeg(
                 str(self.config.get("ffmpeg_path") or "ffmpeg"), args, timeout
             )
@@ -138,7 +152,7 @@ class MediaStore:
             if not size or size > budget.max:
                 raise BiliError("size", "合并后的视频超过文件大小限制。")
             for entry in directory.iterdir():
-                if entry.name != "video.mp4":
+                if entry.name != output.name:
                     if entry.is_dir():
                         shutil.rmtree(entry, ignore_errors=True)
                     else:
@@ -148,6 +162,7 @@ class MediaStore:
             item = {
                 "token": token,
                 "path": str(output),
+                "name": output.name,
                 "size": size,
                 "created": now,
                 "expires": now + int(self.config.get("cache_minutes", 60)) * 60000,
@@ -156,7 +171,7 @@ class MediaStore:
             self.jobs[key] = item
             await self.cleanup()
             return item
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             shutil.rmtree(directory, ignore_errors=True)
             raise
         finally:
@@ -193,13 +208,13 @@ class MediaStore:
         token = request.match_info.get("token", "")
         name = request.match_info.get("name", "")
         item = self.files.get(token)
-        if not item or item["expires"] <= time.time() * 1000 or name != "video.mp4":
+        if not item or item["expires"] <= time.time() * 1000 or name != item.get("name", "video.mp4"):
             raise web.HTTPNotFound()
         size = int(item["size"])
         start, end, status = 0, size - 1, 200
         range_header = request.headers.get("Range")
         headers: dict[str, str] = {
-            "Content-Type": "video/mp4",
+            "Content-Type": "audio/mpeg" if name == "audio.mp3" else "video/mp4",
             "Accept-Ranges": "bytes",
             "Cache-Control": "private, max-age=60",
         }

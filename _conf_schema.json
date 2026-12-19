@@ -1,4 +1,31 @@
 {
+  "player_enabled": {
+    "type": "bool",
+    "description": "开启群聊点播、搜索和音视频工具。关闭后保留原链接解析。",
+    "default": true
+  },
+  "gemini_provider": {
+    "type": "string",
+    "_special": "select_provider",
+    "description": "音视频理解使用的原生 Google Gemini 供应商",
+    "hint": "留空时依次检查当前会话和默认识图模型，只使用原生 Google GenAI 接口。媒体将发送到该供应商。",
+    "default": ""
+  },
+  "analysis_minutes": {
+    "type": "int",
+    "description": "单次 Gemini 音视频理解最长分钟数，最小 1。",
+    "default": 10
+  },
+  "analysis_mb": {
+    "type": "int",
+    "description": "发送给 Gemini 的单个媒体文件上限（MiB，1 到 48）。超限先尝试整段压缩。",
+    "default": 16
+  },
+  "voice_minutes": {
+    "type": "int",
+    "description": "点歌发送 QQ 语音的最长分钟数。",
+    "default": 15
+  },
   "group_whitelist": {
     "type": "string",
     "description": "仅在这些 QQ 群启用，多个群号用英文逗号分隔；留空表示所有群。",
