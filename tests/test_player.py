@@ -267,6 +267,18 @@ class PlayerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("10 分钟", e.send.await_args.args[0].chain[0].text)
         self.p.store.acquire.assert_not_called()
 
+    async def test_media_limit_still_enforced_after_reencoding(self):
+        path = self.root / "oversized.mp4"
+        path.write_bytes(b"x" * 100001)
+
+        async def overflow(binary, args, timeout):
+            Path(args[-1]).write_bytes(b"x" * 100044)
+
+        with patch.object(ai, "run_ffmpeg", side_effect=overflow):
+            with self.assertRaises(api.BiliError) as caught:
+                await ai.prepare(path, 3, False, 100000, "ffmpeg")
+        self.assertEqual(caught.exception.code, "media_size")
+
     async def test_tool_result_bound_to_user(self):
         e = self.event("安安，找一首海风")
         self.assertIn("样例 2", await self.p.bili_search(e, "海风", "audio"))

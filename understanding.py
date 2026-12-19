@@ -41,7 +41,9 @@ async def prepare(path: Path, duration: int, audio: bool, limit: int, binary: st
     """整段内联。体积超限时重新编码整段，不截取开头冒充完整结果。"""
     if 0 < path.stat().st_size <= limit:
         return await asyncio.to_thread(path.read_bytes)
-    kbps = int(limit * 8 * 0.87 / max(duration, 1) / 1000)
+    # 短片首个关键帧及封装开销占比高，给编码器的瞬时码率波动预留空间。
+    usable_fraction = 0.72 if duration < 15 else 0.87
+    kbps = int(limit * 8 * usable_fraction / max(duration, 1) / 1000)
     if duration <= 0 or kbps < (40 if audio else 135):
         raise BiliError("media_size", "这段媒体超过模型输入上限，请选择更短的分 P。")
     with tempfile.TemporaryDirectory(prefix="bili-understand-") as tmp:
