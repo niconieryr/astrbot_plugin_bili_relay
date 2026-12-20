@@ -1,5 +1,6 @@
 """离线验证指令、模型工具、媒体交付。仅使用合成的媒体与模拟事件。"""
 
+import json
 import os
 import shutil
 import sys
@@ -57,6 +58,25 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
         self.client.api.assert_not_called()
         with self.assertRaises(api.BiliError):
             await self.client.search("未命中")
+
+    async def test_search_api_errors_and_real_empty(self):
+        for code, data, expected in [
+            (0, {"v_voucher": "private-fixture"}, "verification"),
+            (-352, None, "verification"),
+            (-101, None, "login"),
+            (-412, None, "restricted"),
+            (0, {"result": []}, "empty"),
+            (0, {"numResults": 0, "result": None}, "empty"),
+            (0, {"result": [{"id": 1}]}, "search_data"),
+            (0, {}, "search_data"),
+        ]:
+            with self.subTest(expected=expected):
+                body = json.dumps({"code": code, "data": data}).encode()
+                self.client.fetch = AsyncMock(return_value=(body, "", "application/json"))
+                with self.assertRaises(api.BiliError) as caught:
+                    await self.client.search("海浪")
+                self.assertEqual(caught.exception.code, expected)
+                self.assertNotIn("private-fixture", str(caught.exception))
 
     async def test_chinese_subtitle_track_only(self):
         self.client.api = AsyncMock(
@@ -313,6 +333,46 @@ class PlayerTests(unittest.IsolatedAsyncioTestCase):
         e.bot.api.call_action.assert_awaited_once()
         self.assertIn("先蓝后黄", await self.p.bili_understand(e))
         self.assertEqual(self.p.client.info.await_args.args[0]["id"], BV2)
+
+    async def test_verification_is_scoped_to_one_message(self):
+        self.p.client.search.side_effect = [
+            api.BiliError("verification", "需要验证"), ROWS,
+        ]
+        e = self.event("搜歌")
+        self.assertEqual(await self.p.bili_search(e, "合奏"), "需要验证")
+        self.assertEqual(await self.p.bili_search(e, "换个词"), "需要验证")
+        self.p.client.search.assert_awaited_once()
+        self.assertIn("样例 1", await self.p.bili_search(self.event("搜歌"), "海风"))
+
+    async def test_empty_allows_another_query(self):
+        self.p.client.search.side_effect = [api.BiliError("empty", "空"), ROWS]
+        e = self.event("搜歌")
+        self.assertEqual(await self.p.bili_search(e, "合奏"), "空")
+        self.assertIn("样例 1", await self.p.bili_search(e, "海风"))
+
+    async def test_cookie_loader_and_login_check(self):
+        file = self.root / "sample.json"
+        self.p.config["cookie_file"] = file.name
+        file.write_text(json.dumps({"SESSDATA": "fixture", "unsafe": "x\r\ny",
+                                    "bad": "a;b", "nested": {}}), encoding="utf-8-sig")
+        self.p.client.cookie = self.p._load_cookie()
+        self.assertEqual(self.p.client.cookie, "SESSDATA=fixture")
+        headers = self.p.client._request_headers
+        self.assertEqual(headers("https://api.bilibili.com/")["Cookie"], "SESSDATA=fixture")
+        for url in [URL, "https://b23.tv/demo", "https://example.bilivideo.com/"]:
+            self.assertNotIn("Cookie", headers(url))
+        self.p.client.api = AsyncMock(side_effect=[
+            {"isLogin": True}, {"isLogin": False}, api.BiliError("login", "fixture"),
+            TimeoutError("fixture"),
+        ])
+        with patch.object(self.mod, "logger") as log:
+            for _ in range(4):
+                await self.p._check_login()
+            log.info.assert_called_once()
+            self.assertEqual(log.warning.call_count, 3)
+            self.assertNotIn("fixture", str(log.mock_calls))
+        file.write_text("[]", encoding="utf-8")
+        self.assertEqual(self.p._load_cookie(), "")
 
     async def test_provider_mismatch_does_not_change_explicit_selection(self):
         self.p.config["gemini_provider"] = "fixture"

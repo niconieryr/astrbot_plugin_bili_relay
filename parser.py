@@ -295,13 +295,23 @@ class BilibiliClient:
             result = json.loads(body)
         except (ValueError, UnicodeDecodeError) as exc:
             raise BiliError("api", "B 站返回了无效数据。") from exc
-        if result.get("code") != 0:
+        if not isinstance(result, dict):
+            raise BiliError("api", "B 站返回了无效数据。")
+        code = result.get("code")
+        data = result.get("data")
+        if code == -352 or (isinstance(data, dict) and data.get("v_voucher")):
+            raise BiliError("verification", "B 站要求安全验证，请稍后再试。本轮请勿更换关键词重试。")
+        if code == -101:
+            raise BiliError("login", "B 站需要有效登录，请联系管理员检查登录状态。本轮请勿重试。")
+        if code == -412:
+            raise BiliError("restricted", "B 站暂时限制了访问，请稍后再试。本轮请勿重试。")
+        if code != 0:
             raise BiliError(
                 "api",
-                f"B 站接口返回错误 {result.get('code') or '未知'}，"
+                f"B 站接口返回错误 {code if isinstance(code, int) else '未知'}，"
                 "视频可能已失效或暂时受限。",
             )
-        return result.get("data") or result.get("result")
+        return data if data is not None else result.get("result")
 
     async def search(self, query: str, page: int = 1) -> list[dict[str, Any]]:
         """只取搜索结果，用户选定后再取流。"""
@@ -310,10 +320,16 @@ class BilibiliClient:
             raise BiliError("query", "搜索词需在 1 到 100 字之间，最多翻到第 50 页。")
         data = await self.api("/x/web-interface/wbi/search/type", {
             "search_type": "video", "keyword": query, "page": page, "page_size": 5,
-        }) or {}
+        })
+        if not isinstance(data, dict) or not isinstance(data.get("result"), list):
+            if isinstance(data, dict) and data.get("numResults") == 0 and data.get("result") is None:
+                raise BiliError("empty", "没有更多匹配的视频，请换个关键词。")
+            raise BiliError("search_data", "B 站没有返回有效搜索列表，请稍后再试。")
         rows = []
         seen = set()
-        for raw in data.get("result") or []:
+        for raw in data["result"]:
+            if not isinstance(raw, dict):
+                continue
             bvid = str(raw.get("bvid", ""))
             if not re.fullmatch(r"BV[0-9a-zA-Z]{10}", bvid) or bvid in seen:
                 continue
@@ -327,6 +343,8 @@ class BilibiliClient:
             })
             if len(rows) == 5:
                 break
+        if not rows and data["result"]:
+            raise BiliError("search_data", "B 站搜索结果中没有可解析的视频，请稍后再试。")
         if not rows:
             raise BiliError("empty", "没有更多匹配的视频，请换个关键词。")
         return rows
