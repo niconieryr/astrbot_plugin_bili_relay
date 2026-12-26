@@ -481,21 +481,32 @@ class BilibiliPlugin(Star):
 
     @filter.llm_tool(name="bili_search")
     async def bili_search(self, event: AstrMessageEvent, query: str, kind: str = "video"):
-        """按用户要求搜索 B 站视频或歌曲。候选仅含元数据，不能据此声称看过视频。指定点播可选匹配的序号继续调用 bili_play。
+        """根据用户需求搜索 B 站视频或歌曲。
+        搜索歌曲时可结合歌手、歌名、版本等信息构造关键词。
+        候选仅含元数据，不能据此声称看过视频。
+        需要播放或分享时，选择合适的候选序号调用 bili_play。
 
         Args:
-            query(string): 关键词，点歌时包含歌手、歌名和版本
-            kind(string): video 视频或 audio 歌曲
+            query(string): 搜索关键词
+            kind(string): 默认使用 video，根据当前语境更适合发送语音时使用 audio
         """
         return await self._tool(event, "search", query, kind)
 
     @filter.llm_tool(name="bili_play")
     async def bili_play(self, event: AstrMessageEvent, target: str, kind: str):
-        """仅在用户要求播放、分享时发送一条 B 站媒体，听歌选 audio，看视频选 video，只要链接选 link。禁止主动推送。
+        """根据用户需求和当前聊天语境，发送一条 B 站媒体。
+
+        默认发送视频（video），包括点歌、推荐歌曲、分享音乐等场景。
+        当用户明确要求音频，或你认为当前聊天语境下发送语音更加合适时，可以选择音频（audio）。
+        用户只需要链接时选择 link。
+
+        优先尊重用户明确指定的发送形式。
+        仅在用户有播放或分享需求时调用，禁止主动推送。
+        每轮只发送一次。
 
         Args:
             target(string): 搜索结果序号 1 到 5，或 current 表示用户所附链接或最近点播
-            kind(string): audio、video 或 link
+            kind(string): video（默认，发送视频）、audio（发送语音）或 link（发送链接）
         """
         if kind not in ("audio", "video", "link"):
             return "请选择 audio、video 或 link。"
