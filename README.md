@@ -29,6 +29,8 @@ HTTP 模式下，网关通过带随机令牌的临时地址拉取语音，需支
 
 ### 音视频理解
 
+从 1.2.3 起，启用 Native Media 时，`bili_understand` 只向主模型提供 `target` 和 `kind` 两个参数。主模型根据当前对话中的问题直接看视频或听音频。独立分析模式会在当次请求中额外提供可选的 `question`，用来向分析模型转述问题。
+
 1.2.0 新增可选的 [Native Media](https://github.com/niconieryr/astrbot_plugin_native_media) 联动。启用后，分析指令和 bili_understand 会把音视频交给当前 Gemini 主会话，保留人设和会话上下文。媒体在 Native Media 插件数据目录按会话归档，可按时间段追问。该模式使用当前会话的供应商，受两个插件的体积限制及 Native Media 的群权限约束。读取失败不使用其他供应商。直接点播、普通链接解析和提取字幕仍按原规则处理。
 
 提供给模型的工具有 `bili_search`、`bili_info`、`bili_play`、`bili_understand` 和 `bili_subtitle`。播放和分析只接受当前请求中的 B 站视频、该用户最近的点播或候选序号。用户没有要求取字幕时不调用字幕接口。Gemini 失败时直接提示原因，不自动用字幕生成总结。

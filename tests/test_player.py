@@ -193,6 +193,40 @@ class PlayerTests(unittest.IsolatedAsyncioTestCase):
         self.gen.assert_not_called()
         self.p.client.subtitles.assert_not_called()
 
+    async def test_understand_schema_per_request(self):
+        from astrbot.core.provider.register import llm_tools
+
+        tool = llm_tools.get_func("bili_understand")
+        other = llm_tools.get_func("bili_info")
+        shared = self.mod.ToolSet(tools=[other, tool])
+        native = SimpleNamespace(star_cls=SimpleNamespace(media_api=1), activated=True)
+        event = self.event(BV)
+        for plugin in (native, None, native):
+            self.ctx.get_registered_star.return_value = plugin
+            req = self.mod.ProviderRequest(func_tool=shared)
+            await self.p.prepare_understand_tool(event, req)
+            tools = req.func_tool
+            expected = {"target", "kind"} if plugin else {"target", "kind", "question"}
+            gemini = tools.google_schema()["function_declarations"][1]
+            openai = tools.openai_schema()[1]["function"]
+            for schema in (gemini, openai):
+                self.assertEqual(schema["name"], "bili_understand")
+                self.assertEqual(set(schema["parameters"]["properties"]), expected)
+            self.assertIs(tools.get_tool("bili_info"), other)
+            self.assertIs(tools.get_tool("bili_understand").handler, tool.handler)
+            self.assertEqual(set(tool.parameters["properties"]), {"target", "kind"})
+
+        self.ctx.get_registered_star.return_value = None
+        restricted = self.mod.ToolSet(tools=[other])
+        req = self.mod.ProviderRequest(func_tool=restricted)
+        await self.p.prepare_understand_tool(event, req)
+        self.assertIs(req.func_tool, restricted)
+
+    async def test_standalone_understand_forwards_question(self):
+        self.ctx.get_registered_star.return_value = None
+        await self.p.bili_understand(self.event(BV), question="画面里有什么？")
+        self.assertEqual(self.gen.await_args.kwargs["contents"][1], "画面里有什么？")
+
     async def test_search_scoped_and_one_selection(self):
         first = await self.command("搜视频 海风")
         self.assertIn("样例 2", first.send.await_args.args[0].chain[0].text)

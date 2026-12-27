@@ -18,10 +18,11 @@ import base64
 import json
 import re
 import time
+from copy import copy
 from pathlib import Path
 from typing import Any
 
-from astrbot.api import AstrBotConfig, logger
+from astrbot.api import AstrBotConfig, ToolSet, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.message_components import (
     At,
@@ -35,6 +36,7 @@ from astrbot.api.message_components import (
     Reply,
     Video,
 )
+from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context, Star, StarTools
 
 from .arbiter import compete
@@ -435,6 +437,25 @@ class BilibiliPlugin(Star):
             return plugin
         return None
 
+    @filter.on_llm_request(priority=-150)
+    async def prepare_understand_tool(self, event: AstrMessageEvent, req: ProviderRequest):
+        """独立分析才需要转述问题。仅修改当前请求的声明，避免污染共享工具。"""
+        tools = req.func_tool
+        if not tools or self.native_media():
+            return
+        tool = tools.get_tool("bili_understand")
+        if not tool or "target" not in tool.parameters.get("properties", {}):
+            return
+        standalone = copy(tool)
+        standalone.parameters = {
+            **tool.parameters,
+            "properties": {
+                **tool.parameters["properties"],
+                "question": {"type": "string", "description": "用户想了解的内容，去掉链接及个人资料"},
+            },
+        }
+        req.func_tool = ToolSet(tools=[standalone if t is tool else t for t in tools.tools])
+
     async def _tool(self, event, action, target="", question=""):
         if not self.flag("player_enabled", True) or not self._eligible(event):
             return "此会话未启用 B 站点播。"
@@ -533,7 +554,6 @@ class BilibiliPlugin(Star):
 
         Args:
             target(string): 候选序号或 current 表示用户所附链接或最近点播
-            question(string): 用户想了解的内容，去掉链接及个人资料
             kind(string): video 联合理解画面和声音，仅分析声音时用 audio
         """
         return await self._tool(
