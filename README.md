@@ -2,6 +2,8 @@
 
 在 QQ 群发送 B 站视频链接、短链、分享卡片或单独的 BV / av 号，机器人会解析视频并发送信息卡和视频。支持分 P、引用消息、群级防重复和 QQ 表情仲裁。解析过程不需要大语言模型。
 
+1.3.0 支持同群跨用户引用。甲分享链接后，乙可以引用机器人发出的合并转发，发送 `分析视频`、`发视频`、`只听声音` 或 `发链接`。普通聊天引用会把信息卡放入引用消息，模型需要看视频时可用 `bili_understand(target="current")`。仅引用不会自动重发视频。
+
 1.2.2 更新了 `bili_search` 和 `bili_play` 的工具描述。自然语言点歌时，模型默认选择视频，用户明确要求语音或聊天语境更适合听音频时可选择语音。直接使用 `点歌 歌名`、`听歌 歌名` 或在 `搜歌` 后回复序号，仍默认发送语音。
 
 1.2.1 区分安全验证、需要登录、访问受限、异常数据和正常空结果。前三种情况会在当前消息内复用错误提示，避免模型换词反复请求。下一条消息可重新搜索。
@@ -33,7 +35,7 @@ HTTP 模式下，网关通过带随机令牌的临时地址拉取语音，需支
 
 1.2.0 新增可选的 [Native Media](https://github.com/niconieryr/astrbot_plugin_native_media) 联动。启用后，分析指令和 bili_understand 会把音视频交给当前 Gemini 主会话，保留人设和会话上下文。媒体在 Native Media 插件数据目录按会话归档，可按时间段追问。该模式使用当前会话的供应商，受两个插件的体积限制及 Native Media 的群权限约束。读取失败不使用其他供应商。直接点播、普通链接解析和提取字幕仍按原规则处理。
 
-提供给模型的工具有 `bili_search`、`bili_info`、`bili_play`、`bili_understand` 和 `bili_subtitle`。播放和分析只接受当前请求中的 B 站视频、该用户最近的点播或候选序号。用户没有要求取字幕时不调用字幕接口。Gemini 失败时直接提示原因，不自动用字幕生成总结。
+提供给模型的工具有 `bili_search`、`bili_info`、`bili_play`、`bili_understand` 和 `bili_subtitle`。使用 current 时依次选择本条消息中的直接链接、引用的 B 站视频、该用户最近的点播。指定候选序号时使用该用户自己的搜索结果。用户没有要求取字幕时不调用字幕接口。Gemini 失败时直接提示原因，不自动用字幕生成总结。
 
 未安装或已卸载 Native Media 时，独立模式可在 `gemini_provider` 下拉框中指定原生 Google GenAI 供应商。留空时优先用当前会话的原生 Gemini，再检查默认识图模型。使用提供商已有的异步 Google SDK 客户端，依赖该适配器的 `client.models.generate_content` 接口。理解请求会把媒体及相关问题发给所选供应商，可能产生费用。普通链接解析、指令搜索、点歌、取字幕均不自动发起理解请求。
 
@@ -44,6 +46,12 @@ HTTP 模式下，网关通过带随机令牌的临时地址拉取语音，需支
 1. 使用 AstrBot 4.30.5 或兼容的 4.x 版本，连接 OneBot v11（aiocqhttp）。在 AstrBot 的运行环境中安装 FFmpeg，确保可执行文件在 PATH 中，或设置 `ffmpeg_path`。
 2. 在 AstrBot 插件管理页选择从链接安装，填入 `https://github.com/niconieryr/astrbot_plugin_bili_relay`。
 3. 图片信息卡需要在相同 Python 环境和运行账号下执行 `python -m playwright install chromium`。也可以将 `card_mode` 设为 `text`。截图失败时会自动使用文字摘要。
+
+## 合并转发引用缓存
+
+默认开启 `enable_reply_parse` 和 `send_card`。插件通过 OneBot 的 `send_group_forward_msg` 获取回执，按机器人账号、所在群和消息 ID 或转发资源 ID 定位视频。保留原 BV 号和分 P。未命中的转发不按群里最近一次播放猜测。原有个人搜索和点播会话仍按用户隔离。
+
+关联保存在插件数据目录的 `forwards.sqlite3`，默认保留 24 小时，全插件最多 128 条。保存必要标识、标题和原信息卡图片（每张最多 1 MiB，超限或文字卡只保留文字与视频关联）。视频文件沿用 `cache_minutes` 和 `max_cached_videos`，过期后按需获取。重载可恢复关联。升级前的转发、未返回标识的发送和过期记录无法从缓存恢复。关闭引用解析会停止写入和读取，旧条目按原期限清理。
 
 ## 配置与权限
 

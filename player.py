@@ -68,19 +68,21 @@ def reference(text: str) -> dict | None:
     return identify(match[0]) if match else None
 
 
-def intent(text: str, ref: dict | None, state: Session):
+def intent(text: str, ref: dict | None, state: Session, *, quoted: bool = False):
     """没有命中的普通群聊交还 AstrBot；裸数字仅用于尚待选择的指令列表。"""
     text = text.strip().removeprefix("/").strip()
     match = COMMAND.fullmatch(text)
     if match:
         verb, arg = match.groups()
         arg = arg.strip()
-        ref = reference(arg) or ref
+        direct = reference(arg)
+        ref = direct or ref
         if not ref and state.rows and not verb.startswith("搜") and re.fullmatch("[1-5]", arg):
             ref, arg = state.choose(int(arg)), ""
         if verb in {"搜索视频", "搜视频", "搜歌", "搜索歌曲", "听歌", "点歌", "看视频", "播放视频"}:
             kind = "audio" if verb in {"搜歌", "搜索歌曲", "听歌", "点歌"} else "video"
-            if ref:
+            # A new search or named song wins over a cached quoted card.
+            if ref and not (quoted and arg and not direct):
                 return kind, ref, ""
             if not arg:
                 if verb in {"听歌", "看视频", "播放视频"} and state.current:
@@ -88,6 +90,8 @@ def intent(text: str, ref: dict | None, state: Session):
                 return None
             return ("search" if verb.startswith("搜") else "first"), arg, kind
         return ACTIONS[verb], ref, arg
+    if ref and text in ACTIONS:
+        return ACTIONS[text], ref, ""
     if ref or (
         state.current and re.search(r"刚才(?:那个|的|那条)|这(?:段|个|条)(?:音频|视频)", text)
     ):

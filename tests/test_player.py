@@ -171,6 +171,173 @@ class PlayerTests(unittest.IsolatedAsyncioTestCase):
         await self.p.on_group_message(e)
         return e
 
+    async def forward(self, bvid=BV, page=2, receipt=None):
+        self.p.config["send_card"] = True
+        image = self.mod.Image.fromBytes(b"synthetic-card")
+        self.p._build_card = AsyncMock(return_value=image)
+        e = self.event(f"{bvid} {page}", sender="poster")
+        e.bot.api.call_action.return_value = (
+            {"message_id": -21, "forward_id": "fid"} if receipt is None else receipt
+        )
+        await self.p.on_group_message(e)
+        return e
+
+    def reply(self, text, *, group="100", bot="bot", author="bot", msg="-21", fid="fid"):
+        e = self.event(text, sender="other", group=group)
+        e.get_self_id.return_value = bot
+        chain = [self.mod.Forward(id=fid)] if fid else []
+        e.message_obj.message.insert(
+            0,
+            self.mod.Reply(
+                id=msg, sender_id=author, time=1, chain=chain, message_str="[Forward Message]"
+            ),
+        )
+        e.message_str = text
+        return e
+
+    async def test_forward_cross_user_and_astrbot_quoted_image(self):
+        from astrbot.core.astr_agent_runtime.main_agent.request import collect_initial_request
+        from astrbot.core.utils.quoted_message_parser import extract_quoted_message_text
+
+        posted = await self.forward()
+        posted.send.assert_not_called()
+        posted.bot.api.call_action.assert_awaited_once()
+        args = posted.bot.api.call_action.await_args
+        self.assertEqual(args.args, ("send_group_forward_msg",))
+        self.assertEqual(args.kwargs["group_id"], "100")
+        self.assertEqual(args.kwargs["self_id"], "bot")
+        self.assertEqual(
+            [n["data"]["content"][0]["type"] for n in args.kwargs["messages"]], ["image", "video"]
+        )
+
+        # The second user has no player session. Re-open the index as on reload.
+        self.p.player.sessions.clear()
+        self.p.forwards = self.mod.ForwardCache(self.root)
+        e = self.reply("这个挺有意思")
+        await self.p.on_group_message(e)
+        e.stop_event.assert_not_called()
+        e.send.assert_not_called()
+        self.assertIsNone(self.p.player.state(e).current)
+        self.assertEqual(self.p.store.acquire.await_count, 1)
+        reply = e.message_obj.message[0]
+        self.assertEqual((reply.id, reply.sender_id, reply.time), ("-21", "bot", 1))
+        quote = await extract_quoted_message_text(e, reply)
+        self.assertIn("第 2 P", quote)
+        self.assertIn("[Image]", quote)
+        settings = SimpleNamespace(
+            provider_wake_prefix="", provider_settings={}, max_quoted_fallback_images=3
+        )
+        refs = set()
+        req, ref = await collect_initial_request(e, self.ctx, settings, quoted_image_refs=refs)
+        self.assertTrue(ref)
+        self.assertEqual(len(req.image_urls), 1)
+        self.assertEqual(refs, set(req.image_urls))
+        self.assertEqual(Path(req.image_urls[0]).read_bytes(), b"synthetic-card")
+        e.bot.api.call_action.assert_not_called()
+        self.assertIn("第 2/3 P", await self.p.bili_info(e))
+        self.assertEqual(self.p.client.info.await_args.args[0], {"id": BV, "page": 2})
+
+    async def test_forward_exact_target_and_native_media(self):
+        await self.forward()
+        await self.forward(BV2, 1, {"data": {"message_id": 22, "res_id": "second"}})
+        native = SimpleNamespace(
+            media_api=1,
+            queue=AsyncMock(return_value=True),
+            turn=Mock(return_value=True),
+            watch=AsyncMock(return_value="[nm:ok]"),
+        )
+        self.ctx.get_registered_star.return_value = SimpleNamespace(star_cls=native)
+        other = self.reply("聊聊这个", msg=22, fid="second")
+        self.p.player.remember(other, {"bvid": BV2, "page": 1})
+        e = self.reply("分析视频")
+        await self.p.on_group_message(e)
+        native.queue.assert_awaited_once()
+        e.send.assert_not_called()
+        self.assertIn("[nm:ok]", await native.queue.await_args.args[1]())
+        self.assertEqual(self.p.client.info.await_args.args[0], {"id": BV, "page": 2})
+        native.watch.assert_awaited_once()
+        await self.p.on_group_message(other)
+        await self.p.bili_understand(other)
+        self.assertEqual(self.p.client.info.await_args.args[0], {"id": BV2, "page": 1})
+        self.assertEqual(self.p.player.state(self.event("", sender="poster")).current["id"], BV2)
+
+    async def test_forward_isolation_and_expiry(self):
+        await self.forward()
+        for fields in (
+            {"group": "101"},
+            {"bot": "otherbot", "author": "otherbot"},
+            {"author": "third"},
+            {"fid": "different"},
+            {"msg": 323, "fid": ""},
+        ):
+            e = self.reply("聊聊", **fields)
+            await self.p.on_group_message(e)
+            self.assertIsNone(e.get_extra(self.mod.QUOTED), fields)
+        self.p.config["enable_reply_parse"] = False
+        e = self.reply("聊聊")
+        await self.p.on_group_message(e)
+        self.assertIsNone(e.get_extra(self.mod.QUOTED))
+        self.p.config["enable_reply_parse"] = True
+        with patch("time.time", return_value=20000000000):
+            await self.p.on_group_message(e)
+            self.assertIsNone(e.get_extra(self.mod.QUOTED))
+            self.p.forwards.cleanup()
+        self.assertIsNone(self.p.forwards.lookup("bot", "100", "-21", "fid"))
+
+    async def test_forward_id_fallback_and_live_link_precedence(self):
+        await self.forward()
+        for fields in ({"fid": ""}, {"msg": 333}):
+            e = self.reply("发视频", **fields)
+            await self.p.on_group_message(e)
+            e.send.assert_awaited_once()
+            self.assertEqual(self.p.client.info.await_args.args[0], {"id": BV, "page": 2})
+        e = self.reply("只听声音 " + BV2)
+        await self.p.on_group_message(e)
+        self.assertEqual(self.p.client.info.await_args.args[0]["id"], BV2)
+        e = self.reply("搜视频 海浪")
+        await self.p.on_group_message(e)
+        self.p.client.search.assert_awaited_once()
+
+    async def test_forward_missing_receipt_or_cache_failure_never_resends(self):
+        e = await self.forward(receipt={})
+        e.send.assert_not_called()
+        e.bot.api.call_action.assert_awaited_once()
+        self.assertFalse(self.p.forwards.path.exists())
+        with patch.object(self.p.forwards, "save", side_effect=OSError):
+            e = await self.forward(BV2)
+        e.send.assert_not_called()
+        e.bot.api.call_action.assert_awaited_once()
+
+    async def test_forward_miss_does_not_play_prior_personal_target(self):
+        await self.forward()
+        e = self.reply("这个我没看懂", msg=300, fid="unrelated")
+        self.p.player.remember(e, {"bvid": BV2, "page": 1})
+        await self.p.on_group_message(e)
+        self.p.client.info.reset_mock()
+        result = await self.p.bili_info(e)
+        self.assertIn("请附上", result)
+        self.p.client.info.assert_not_called()
+        self.assertEqual(self.p.player.state(e).current["id"], BV2)
+
+    async def test_forward_text_card_and_bounded_storage(self):
+        self.p.config["send_card"] = True
+        self.p._build_card = AsyncMock(return_value=self.mod.Plain("文字卡"))
+        post = self.event(URL)
+        post.bot.api.call_action.return_value = {"message_id": -21}
+        await self.p.on_group_message(post)
+        e = self.reply("聊聊这个")
+        await self.p.on_group_message(e)
+        self.assertEqual(e.get_extra(self.mod.QUOTED), {"id": BV, "page": 1})
+        self.assertEqual(len(e.message_obj.message[0].chain), 1)
+        cache = self.p.forwards
+        cache.LIMIT = 1
+        cache.MAX_CARD = 2
+        cache.save(
+            "bot", "100", {"res_id": "new"}, self.mod.QuotedVideo(BV2, 1, "新视频", b"oversize")
+        )
+        self.assertIsNone(cache.lookup("bot", "100", "-21", ""))
+        self.assertEqual(cache.lookup("bot", "100", "0", "new").card, b"")
+
     async def test_native_media_command_and_tool(self):
         native = SimpleNamespace(
             media_api=1, queue=AsyncMock(return_value=True),

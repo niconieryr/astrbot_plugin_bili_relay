@@ -43,7 +43,7 @@
   },
   "enable_reply_parse": {
     "type": "bool",
-    "description": "支持解析被引用的消息里包含的 B 站视频链接。",
+    "description": "识别引用里的 B 站链接，并为本机器人发送的合并转发缓存信息卡和视频关联，供同群成员引用。",
     "default": true
   },
   "arbiter": {
